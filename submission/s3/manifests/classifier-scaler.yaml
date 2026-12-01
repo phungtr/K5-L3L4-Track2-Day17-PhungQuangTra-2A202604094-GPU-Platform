@@ -13,7 +13,7 @@ spec:
         address: redis.logix.svc:6379
         stream: parcels
         consumerGroup: classifier
-        pendingEntriesCount: "3900"  # X*ρ = 6500*0.6: việc 1 replica làm trong 1 s
+        pendingEntriesCount: "650"   # X x 0.1 s = 6500 x 0.1: dành 100 ms cho thời gian chờ trong queue (DESIGN mục 3)
     - type: cron                   # bật thêm trước ca tối
       metadata:
         timezone: Asia/Ho_Chi_Minh
