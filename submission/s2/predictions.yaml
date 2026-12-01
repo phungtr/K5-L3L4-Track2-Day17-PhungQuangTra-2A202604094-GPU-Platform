@@ -1,0 +1,40 @@
+# Section 2 · write this BEFORE `python run.py s2 matrix`. The run records when this file was saved.
+# check local suggests a worker count. Choose n_workers below before you predict.
+# matrix uses this count; an explicit --n must match it. Do not edit after measuring.
+# A number and one sentence of why. Wrong predictions cost nothing; missing reasoning does.
+n_workers: 8
+
+w1_route_cost:
+  threads: 1.0     # 16 task, 8 worker → 2 lượt chạy tối đa
+  processes: 8.0   # 16 task, 8 process → 2 lượt chạy
+  async: 1.0
+  why: >-
+    threads: Vì vòng lặp Python không nhả GIL, threads không chạy song song thực sự, chỉ chạy đa nhiệm
+    luân phiên, speed-up giới hạn bằng số luồng thực chạy được.
+    | processes: Vì mỗi process thực sự chạy trên core riêng, 8 worker là 8 core thật -> trần speed-up là
+    8× (2 lượt). Khởi động process và import module có chi phí nhưng nhỏ hơn thời gian tính vòng lặp thuần.
+    | async: Vì vòng lặp Python thuần chạy trong coroutine vẫn giữ GIL, coroutine khác không thể chạy song
+    song trong CPU-bound task, nên gần như không tăng tốc.
+
+w2_checksum:
+  threads: 6.0     # 16 task, 8 workers, đa phần ở C, nhưng có giới hạn băng thông RAM
+  processes: 8.0   # 16 task, 8 process thực sự chạy song song, trần speed-up là 2 lượt = 8 lần
+  async: 1.0
+  why: >-
+    threads: Vì hashlib tính trong thư viện C có thể nhả GIL, vài luồng có thể tính song song, tuy nhiên
+    băng thông RAM giới hạn tăng tốc thực tế dưới số core.
+    | processes: Vì mỗi process có Python riêng, chi phí khởi động nhỏ với workload lớn, 8 process tận dụng
+    core thật nên speed-up gần tối đa.
+    | async: Vì async chạy vẫn trong coroutine tính toán CPU-bound, không nhả GIL, không có song song thực sự.
+
+w3_remote_call:
+  threads: 8.0     # 96 task, 8 worker chờ IO, chờ mạng là chính, nên nhiều coroutine có thể chạy đồng thời
+  processes: 8.0
+  async: 8.0
+  why: >-
+    threads: Vì thời gian chính là chờ IO mạng, threads có thể chạy nhiều request song song nhờ IO wait,
+    xử lý tốt đa nhiệm.
+    | processes: Vì process cũng có thể chờ mạng song song, có thể tạo nhiều request hơn, nhưng overhead
+    cao hơn threads.
+    | async: Vì async tận dụng tối đa IO wait, nhiều coroutine chờ được cùng lúc, speed-up cao do không
+    chặn CPU.
