@@ -49,16 +49,44 @@ def policy_cpu(obs: Obs, mem: dict) -> int:
     return desired
 
 
-def policy_queue(obs: Obs, mem: dict) -> int:
-    """TODO (section 2, stage 6): scale on the work that is waiting, not on CPU.
+QUEUE_TARGET_UTIL = 0.7          # ρ: run ready workers at ~70 % so noise does not build a queue
+QUEUE_DRAIN_S = DECIDE_EVERY     # clear the backlog within one decision interval
+QUEUE_HOLD_DOWN_S = 2 * DECIDE_EVERY   # demand must stay low this long before scaling down
 
-    Things a good answer thinks about (no formula given on purpose):
-      * how much work one worker clears per decision interval
-      * workers that are still starting will help soon, but not now
-      * a burst that lasts less than one cold start
-      * scaling down too eagerly, then paying the cold start again
+
+def policy_queue(obs: Obs, mem: dict) -> int:
+    """Scale on the work that is waiting, not on CPU.
+
+    1. Arrival rate λ ≈ tasks served this second + how fast the queue grew since the last
+       decision (served alone saturates at ready·capacity and hides the real demand).
+    2. Backlog when new workers become Ready = what waits now + what piles up during one
+       cold start, max(0, λ − ready·capacity)·cold_s. Workers still starting are not counted
+       as capacity here (they serve nothing yet).
+    3. want = λ/(capacity·ρ) + backlog/(capacity·drain). The controller compares this with
+       ready + starting, so workers already starting are counted exactly once.
+    4. Scale down only when the queue is empty and the lower target has held for
+       QUEUE_HOLD_DOWN_S, so a short dip does not make us pay the cold start again.
     """
-    raise NotImplementedError("TODO: section 2, stage 6")
+    cap = max(obs.capacity, 1e-9)
+    current = obs.ready + obs.starting
+
+    if "t" in mem:
+        dt = max(1.0, obs.t - mem["t"])
+        lam = max(0.0, obs.running + (obs.waiting - mem["waiting"]) / dt)
+    else:
+        lam = float(obs.running)
+    mem["t"], mem["waiting"] = obs.t, obs.waiting
+
+    backlog = obs.waiting + max(0.0, lam - obs.ready * cap) * obs.cold_s
+    need = lam / (cap * QUEUE_TARGET_UTIL) + backlog / (cap * QUEUE_DRAIN_S)
+    want = max(MIN_WORKERS, math.ceil(need))
+
+    if want >= current or obs.waiting > 0:
+        mem["low_since"] = None
+        return max(want, current)
+    if mem.get("low_since") is None:
+        mem["low_since"] = obs.t
+    return want if obs.t - mem["low_since"] >= QUEUE_HOLD_DOWN_S else current
 
 
 POLICIES = {"cpu": policy_cpu, "queue": policy_queue}
