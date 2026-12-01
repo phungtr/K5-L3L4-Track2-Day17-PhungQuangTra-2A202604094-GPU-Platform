@@ -4,11 +4,11 @@
 
 ## 1. Thông tin học viên
 
-- Họ và tên:
-- MSSV:
+- Họ và tên: Phùng Quang Trà
+- MSSV: 2A202604094
 - Lớp:
 - Email:
-- Link repo bài nộp:
+- Link repo bài nộp: https://github.com/phungtr/K5-L3L4-Track2-Day17-PhungQuangTra-04094-GPU-Platform
 - Ngày học Day17 theo lịch lớp:
 - Môi trường S1 và laptop S2:
 - Nguồn S1: số đo GPU của mình hoặc fixture dự phòng; ghi rõ lựa chọn và lý do.
