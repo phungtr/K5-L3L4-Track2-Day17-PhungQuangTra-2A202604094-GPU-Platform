@@ -1,0 +1,22 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: classifier
+spec:
+  scaleTargetRef: {name: classifier}
+  minReplicaCount: 2               # N+1
+  maxReplicaCount: 4
+  cooldownPeriod: 300              # hạ chậm: cold start 60 s rất đắt so với SLO 500 ms
+  triggers:
+    - type: redis-streams          # scale theo hàng đợi, không theo CPU (S2: policy CPU p95 190 s)
+      metadata:
+        address: redis.logix.svc:6379
+        stream: parcels
+        consumerGroup: classifier
+        pendingEntriesCount: "3900"  # X*ρ = 6500*0.6: việc 1 replica làm trong 1 s
+    - type: cron                   # bật thêm trước ca tối
+      metadata:
+        timezone: Asia/Ho_Chi_Minh
+        start: 45 17 * * *
+        end: 0 23 * * *
+        desiredReplicas: "3"

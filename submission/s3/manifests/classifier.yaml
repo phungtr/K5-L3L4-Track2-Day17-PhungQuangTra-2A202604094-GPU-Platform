@@ -1,0 +1,49 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: classifier
+  labels: {app: classifier, tier: gpu}
+spec:
+  replicas: 2                      # N+1 (design.yaml: replicas_min 2)
+  selector:
+    matchLabels: {app: classifier}
+  template:
+    metadata:
+      labels: {app: classifier}
+    spec:
+      affinity:
+        podAntiAffinity:           # 2 pod trên 2 node khác nhau: chết 1 node vẫn còn 1 pod Ready
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels: {app: classifier}
+              topologyKey: kubernetes.io/hostname
+      nodeSelector: {nvidia.com/gpu.product: Tesla-T4}
+      containers:
+        - name: server
+          image: registry.logix.example/parcel-classifier:1.0.0
+          ports: [{containerPort: 8080}]
+          env:
+            - {name: INFER_BATCH_MAX, value: "256"}
+            - {name: BATCH_WINDOW_MS, value: "5"}
+          resources:
+            requests: {cpu: "2", memory: 4Gi}
+            limits: {nvidia.com/gpu: 1, memory: 6Gi}
+          startupProbe:            # cho tới 90 s để kéo weights, init CUDA và warmup
+            httpGet: {path: /ready, port: 8080}
+            periodSeconds: 5
+            failureThreshold: 18
+          readinessProbe:          # /ready chỉ trả 200 sau khi model đã load và chạy xong 1 batch warmup
+            httpGet: {path: /ready, port: 8080}
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: classifier
+spec:
+  selector: {app: classifier}
+  ports: [{port: 80, targetPort: 8080}]

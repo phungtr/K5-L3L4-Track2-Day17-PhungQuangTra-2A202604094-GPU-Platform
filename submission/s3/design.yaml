@@ -1,0 +1,68 @@
+# Section 3 · machine-readable half of the design. The checker recomputes every number here.
+# DESIGN.md explains WHY (8 questions).
+app:
+  name: "LogiX-VN: phân loại ảnh kiện hàng cho 20 trạm phân loại"
+  one_line: "Camera trên băng chuyền chụp từng kiện; hệ thống phân loại ảnh và ra lệnh cần gạt đẩy kiện vào đúng máng trước khi kiện tới cần gạt"
+load:
+  peak_rps: 1000      # 20 trạm x 10 băng chuyền x 5 kiện/s mỗi băng (hiện chạy 1 băng -> 100x)
+  peak_to_avg: 2.5    # trung bình ~400 rps; cao điểm ca tối và mùa 11-12
+  slo_p95_ms: 500     # camera cách cần gạt 0.5 m, băng chạy 1 m/s -> phải có kết quả trong 500 ms
+  assumption_why: "λ = 20 trạm x 10 băng x 5 kiện/s, mỗi kiện 1 ảnh = 1 request. SLO là giới hạn vật lý: khoảng cách camera-cần gạt 0.5 m chia tốc độ băng 1 m/s."
+tiers:
+  - name: ingest-preprocess
+    kind: Deployment
+    bound: cpu
+    load_share: 1.0
+    per_replica_rps: 490      # 1 process decode JPEG + crop + resize ~200 ảnh/s (giả định) x S(4)=2.45 đo ở S2
+    target_util: 0.7
+    replicas_peak: 3          # ceil(1000*1.0 / (490*0.7)) = ceil(2.92) = 3
+    replicas_min: 2
+    latency_s: 0.008
+    in_flight: 8              # λW = 1000 x 0.008
+    cold_start_s: 10
+    scale_signal: cpu         # tầng CPU-bound thật nên CPU là tín hiệu đúng
+    gpu: {type: none, per_replica: 0, sharing: none}
+  - name: classifier
+    kind: Deployment
+    bound: gpu
+    load_share: 1.0
+    per_replica_rps: 6500     # 26145 ảnh/s (S1, batch 256) x 0.25: batch động nhỏ hơn + serialize/mạng
+    target_util: 0.6
+    replicas_peak: 1          # ceil(1000 / (6500*0.6)) = ceil(0.26) = 1
+    replicas_min: 2           # N+1: cold start 60 s >> SLO 500 ms, mất 1 pod thì phải còn 1 pod Ready
+    latency_s: 0.02           # cửa sổ gom batch 5 ms + tính ~8 ms (p95 S1) + overhead
+    in_flight: 20             # λW = 1000 x 0.02
+    cold_start_s: 60          # kéo image + init CUDA + load weights + warmup; S1 chỉ đo warmup 0.21 s
+    scale_signal: queue_depth
+    gpu: {type: T4, per_replica: 1, sharing: dedicated}
+  - name: router
+    kind: Deployment
+    bound: io
+    load_share: 1.0
+    per_replica_rps: 800      # async: gửi lệnh tới PLC cần gạt + ghi DB, chủ yếu chờ IO
+    target_util: 0.6
+    replicas_peak: 3          # ceil(1000 / (800*0.6)) = ceil(2.08) = 3
+    replicas_min: 2
+    latency_s: 0.015
+    in_flight: 15             # λW = 1000 x 0.015
+    cold_start_s: 5
+    scale_signal: concurrency # IO-bound: CPU thấp dù đang quá tải (bài học policy CPU ở S2)
+    gpu: {type: none, per_replica: 0, sharing: none}
+evidence:
+  from_s1: {X_gpu_img_s: 26145.19619670541, T_cold_s: 0.21078279099947395}
+  from_s2: {queue_policy_p95_wait_s: 0, cpu_policy_p95_wait_s: 190}
+cost:
+  gpu_hour_usd: 0.35            # TODO: tự tra giá T4 on-demand và ghi nguồn trong DESIGN.md
+  gpu_hours_per_day_min: 48     # 2 GPU (N+1) x 24 h, trạm chạy 3 ca
+  gpu_hours_per_day_peak: 72    # mùa 11-12: thêm 1 GPU khi λ vượt ~1 500 rps
+  usd_per_1k_requests: 0.00019  # 2 x 0.35 $/h / (1000 x 3600 / 1000) nghìn request/h; chưa tính node CPU
+failure_modes:
+  - what: "Camera một băng bị lóa hoặc bám bụi, model phân loại sai hàng loạt và kiện bị gạt vào sai máng"
+    detect: "Tỉ lệ ảnh có confidence < 0.6 theo camera_id tăng so với trung bình 7 ngày; tỉ lệ kiện bị trả về phân loại tay tăng"
+    respond: "Chuyển băng đó sang chế độ đẩy mọi kiện vào máng kiểm tay, cảnh báo kỹ thuật viên trạm"
+  - what: "Mất kết nối giữa trạm và cụm GPU, không có kết quả trong 500 ms"
+    detect: "Timeout và p95 latency theo trạm; heartbeat từ trạm bị mất"
+    respond: "Cần gạt mặc định đẩy kiện vào máng chưa phân loại để không gạt sai; xả lại khi có mạng"
+  - what: "Cao điểm ca tối hoặc mùa 11-12 tăng tải nhanh hơn tốc độ GPU pod mới kịp Ready (60 s)"
+    detect: "Queue depth và tuổi message cũ nhất > 200 ms"
+    respond: "Giữ sẵn N+1, scale theo lịch trước ca tối, KEDA scale theo độ dài hàng đợi thay vì CPU"
